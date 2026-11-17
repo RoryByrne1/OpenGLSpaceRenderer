@@ -24,8 +24,14 @@ struct Planet {
     Sphere sphere;
 };
 
+struct Star {
+    glm::vec3 position;
+    float radius;
+    glm::vec3 color;
+};
+
 struct PlanetarySystem {
-    PointLight star;
+    Star star;
     std::vector<Planet> planets;
 };
 
@@ -41,7 +47,7 @@ int main()
 {
     // setup the camera
     Camera camera{};
-    camera.position = glm::vec3(0.0f, 0.0f, 0.0f);
+    camera.position = glm::vec3(1.0f, -1.0f, -2.0f);
     camera.yaw = -90.0f;
     camera.pitch = 0.0f;
 
@@ -50,19 +56,26 @@ int main()
     // setup the planetary system
     PlanetarySystem system{};
 
-    PointLight star{};
-    star.color = glm::vec3(1.0f, 0.95f, 0.85f);
+    Star star{};
     star.position = glm::vec3(0.0f, 0.0f, 0.0f);
+    star.radius = 1.2f;
+    star.color = glm::vec3(1.0f, 0.95f, 0.85f);
 
     Planet planet{};
     planet.sphere.position = glm::vec3(-1.0f, 0.0f, -5.0f);
-    planet.sphere.material = getPaperMaterial();
     planet.sphere.radius = 1.0f;
+    planet.sphere.material = getPaperMaterial();
+
+    Planet planet2{};
+    planet2.sphere.position = glm::vec3(-3.0f, 2.0f, -6.0f);
+    planet2.sphere.radius = 0.3f;
+    planet2.sphere.material = getPaperMaterial();
 
     system.star = star;
     system.planets.push_back(planet);
+    system.planets.push_back(planet2);
 
-    glm::vec3 ambient_lighting = glm::vec3(0.005f);
+    glm::vec3 ambient_lighting = glm::vec3(0.001f);
 
 
     // glfw: initialize and configure
@@ -168,6 +181,7 @@ int main()
             ourShader.setFloat(sphere_str + ".material.ior", system.planets[i].sphere.material.ior);
         }
         ourShader.setVec3("scene.lights[0].position", system.star.position);
+        ourShader.setFloat("scene.lights[0].radius", system.star.radius);
         ourShader.setVec3("scene.lights[0].color", system.star.color);
 
         glfwGetFramebufferSize(window, &width, &height);

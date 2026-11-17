@@ -8,6 +8,12 @@ struct PointLight {
 	vec3 color;
 };
 
+struct Light {
+	vec3 position;
+	float radius;
+	vec3 color;
+};
+
 struct Material {
 	vec3  diffuse;
 	vec3  specular;
@@ -27,7 +33,7 @@ struct Scene {
     vec3 ambient;
     int lightCount;
     int sphereCount;
-    PointLight lights[MAX_LIGHTS];
+    Light lights[MAX_LIGHTS];
     Sphere spheres[MAX_SPHERES];
 };
 
@@ -56,6 +62,7 @@ struct HitInfo {
 	vec3 normal;
 	Material material;
 	bool enteringPrimitive;
+	bool hitEmitter;
 };
 
 
@@ -66,7 +73,12 @@ HitInfo getEmptyHit() {
 		vec3(0.0), 
 		vec3(0.0), 
 		Material(vec3(0.0), vec3(0.0), 0.0, 0.0, 0.0, 0.0),
+		false,
 		false);
+}
+
+Material getStarMaterial() {
+    return Material(vec3(0.7, 0.7, 0.7), vec3(0), 0.0, 0.0, 0.0, 0.0); // diffuse?
 }
 
 // Sorts the two t values such that t1 is smaller than t2
@@ -105,7 +117,7 @@ bool getSmallestTInInterval(float t0, float t1, const float tMin, const float tM
 	return false;
 }
 
-HitInfo intersectSphere(const Ray ray, const Sphere sphere, const float tMin, const float tMax) {
+HitInfo intersectSphere(const Ray ray, const Sphere sphere, const float tMin, const float tMax, bool isEmitter) {
               
     vec3 to_sphere = ray.origin - sphere.position;
   
@@ -123,24 +135,13 @@ HitInfo intersectSphere(const Ray ray, const Sphere sphere, const float tMin, co
           return getEmptyHit();
         }
       
-      	vec3 hitPosition = ray.origin + smallestTInInterval * ray.direction;      
+      	vec3 hitPosition = ray.origin + smallestTInInterval * ray.direction;
 		
-		//Checking if we're inside the sphere by checking if the ray's origin is inside. If we are, then the normal 
-		//at the intersection surface points towards the center. Otherwise, if we are outside the sphere, then the normal 
-		//at the intersection surface points outwards from the sphere's center. This is important for refraction.
-      	vec3 normal = 
-          	length(ray.origin - sphere.position) < sphere.radius + 0.001? 
-          	-normalize(hitPosition - sphere.position): 
-      		normalize(hitPosition - sphere.position);      
+		// check if we're inside the sphere by checking if the ray's origin is inside
+		bool enteringPrimitive = length(ray.origin - sphere.position) > sphere.radius + 0.001;
 		
-		//Checking if we're inside the sphere by checking if the ray's origin is inside,
-		// but this time for IOR bookkeeping. 
-		//If we are inside, set a flag to say we're leaving. If we are outside, set the flag to say we're entering.
-		//This is also important for refraction.
-		bool enteringPrimitive = 
-          	length(ray.origin - sphere.position) < sphere.radius + 0.001 ? 
-          	false:
-		    true; 
+		// flip normal if we're inside
+      	vec3 normal = enteringPrimitive ? normalize(hitPosition - sphere.position) : -normalize(hitPosition - sphere.position);
 
         return HitInfo(
           	true,
@@ -148,7 +149,8 @@ HitInfo intersectSphere(const Ray ray, const Sphere sphere, const float tMin, co
           	hitPosition,
           	normal,
           	sphere.material,
-			enteringPrimitive);
+			enteringPrimitive,
+			isEmitter);
     }
     return getEmptyHit();
 }
@@ -160,25 +162,36 @@ HitInfo getBetterHitInfo(const HitInfo oldHitInfo, const HitInfo newHitInfo) {
   	return oldHitInfo;
 }
 
-HitInfo intersectScene(const Scene scene, const Ray ray, const float tMin, const float tMax) {
+// intersect spheres, takes an ignore light index parameter
+HitInfo intersectScene(const Scene scene, const Ray ray, const float tMin, const float tMax, const int ignoreLightIndex) {
 	HitInfo bestHitInfo;
 	bestHitInfo.t = tMax;
 	bestHitInfo.hit = false;
 	
 	for (int i = 0; i < scene.sphereCount; ++i) {
-		bestHitInfo = getBetterHitInfo(bestHitInfo, intersectSphere(ray, scene.spheres[i], tMin, tMax));
+		bestHitInfo = getBetterHitInfo(bestHitInfo, intersectSphere(ray, scene.spheres[i], tMin, tMax, false));
+	}
+
+	// intersection with lights
+	for (int i = 0; i < scene.lightCount; i++) {
+		if (i == ignoreLightIndex) continue;
+		Sphere lightSphere;
+		lightSphere.position = scene.lights[i].position;
+		lightSphere.radius = scene.lights[i].radius;
+		lightSphere.material = getStarMaterial();
+		lightSphere.material.diffuse = scene.lights[i].color;
+		bestHitInfo = getBetterHitInfo(bestHitInfo, intersectSphere(ray, lightSphere, tMin, tMax, true)); // isEmitter set to true
 	}
 	
 	return bestHitInfo;
 }
 
-vec3 shadeFromLight(
-  const Scene scene,
-  const Ray ray,
-  const HitInfo hit_info,
-  const PointLight light)
-{ 
-  vec3 hitToLight = light.position - hit_info.position;
+HitInfo intersectScene(const Scene scene, const Ray ray, const float tMin, const float tMax) {  // overloaded function without ignore index for ease and compatability
+	return intersectScene(scene, ray, tMin, tMax, -1);
+}
+
+vec3 shadeFromLight(const Scene scene, const Ray ray, const HitInfo hit_info, const int lightIndex) { 
+  vec3 hitToLight = scene.lights[lightIndex].position - hit_info.position;
   
   vec3 lightDirection = normalize(hitToLight);
   vec3 viewDirection = normalize(hit_info.position - ray.origin);
@@ -191,30 +204,33 @@ vec3 shadeFromLight(
   Ray hitToLightRay = Ray(hit_info.position, lightDirection);  // uses normalised hitToLight (otherwise tMax is interpreted incorrectly)
   float tMin = 0.001; // accounts for floating point error
   float tMax = length(hitToLight);
-  HitInfo shadeHitInfo = intersectScene(scene, hitToLightRay, tMin, tMax);
+  HitInfo shadeHitInfo = intersectScene(scene, hitToLightRay, tMin, tMax, lightIndex); // intersect scene ignoring current light sphere intersection
   if (shadeHitInfo.hit)
 	visibility = 0.0;
   return 	visibility * 
-    		light.color * (
+    		scene.lights[lightIndex].color * (
     		specular_term * hit_info.material.specular +
       		diffuse_term * hit_info.material.diffuse);
 }
 
 vec3 background(const Ray ray) {
-  // A simple implicit sky that can be used for the background
-  return vec3(0);
-  // return vec3(0.2) + vec3(0.8, 0.6, 0.5) * max(0.0, ray.direction.y);
+  // pure black sky
+  return vec3(0.0);
 }
 
 vec3 shade(const Scene scene, const Ray ray, inout HitInfo hitInfo) {
 	
-  	if(!hitInfo.hit) {
+  	if (!hitInfo.hit) {
   		return background(ray);
   	}
+
+	if (hitInfo.hitEmitter) {
+		return hitInfo.material.diffuse;
+	}
   
     vec3 shading = scene.ambient * hitInfo.material.diffuse;
     for (int i = 0; i < scene.lightCount; ++i) {
-        shading += shadeFromLight(scene, ray, hitInfo, scene.lights[i]); 
+        shading += shadeFromLight(scene, ray, hitInfo, i); 
     }
     return shading;
 }
@@ -242,6 +258,7 @@ float fresnel(const vec3 viewDirection, const vec3 normal, const float sourceIOR
 	// used Schlick's approximation
 	float r0 = pow((sourceIOR - destIOR) / (sourceIOR + destIOR), 2.0);
 	float cosAngle = dot(viewDirection, normal) / (length(viewDirection) * length(normal)); // 1.0 when viewDirection parallel with normal, 0.0 when perpendicular
+	cosAngle = clamp(cosAngle, 0.0, 1.0);
 	//return pow(1.0 - cosAngle, 2.0); // single dot product approximation
 	return r0 + (1.0 - r0)*pow(1.0 - cosAngle, 3.0); // Schlick's approximation, typically uses 5.0 as the power but i thought 3.0 looked better
 }
@@ -249,7 +266,7 @@ float fresnel(const vec3 viewDirection, const vec3 normal, const float sourceIOR
 vec3 colorForFragment(const Scene scene, const vec2 fragCoord) {
       
     Ray initialRay = getFragCoordRay(fragCoord);  
-  	HitInfo initialHitInfo = intersectScene(scene, initialRay, 0.001, 10000.0);  
+    HitInfo initialHitInfo = intersectScene(scene, initialRay, 0.001, 10000.0);  
   	vec3 result = shade(scene, initialRay, initialHitInfo);
 	
   	Ray currentRay;
@@ -271,33 +288,33 @@ vec3 colorForFragment(const Scene scene, const vec2 fragCoord) {
   	const int maxReflectionStepCount = 2;
   	for(int i = 0; i < maxReflectionStepCount; i++) {
       
-      if(!currentHitInfo.hit) break;
-      
-	  reflectionWeight *= currentHitInfo.material.reflection;
-      
-	  // FRESNEL REFLECTION
-	  if (currentHitInfo.enteringPrimitive) { // calculate sourceIOR and destIOR for Schlick approximation
-		  sourceIOR = currentIOR;
-		  destIOR = currentHitInfo.material.ior;
-	  }
-	  else {
-		  sourceIOR = currentHitInfo.material.ior;
-		  destIOR = 1.0; // assumes exiting an object implies entering air
-	  }
-	  float fresnelReflection = fresnel(-currentRay.direction, currentHitInfo.normal, sourceIOR, destIOR);
-	  reflectionWeight *= fresnelReflection;
-      
-	  // REFLECTED RAY
-      Ray nextRay;
-	  nextRay.origin = currentHitInfo.position;
-	  nextRay.direction = normalize(currentRay.direction - 2.0 * dot(currentRay.direction, currentHitInfo.normal) * currentHitInfo.normal);
+		if(!currentHitInfo.hit) break;
 
-      currentRay = nextRay;
+		reflectionWeight *= currentHitInfo.material.reflection;
       
-      currentHitInfo = intersectScene(scene, currentRay, 0.001, 10000.0);      
+		// FRESNEL REFLECTION
+		if (currentHitInfo.enteringPrimitive) { // calculate sourceIOR and destIOR for Schlick approximation
+			sourceIOR = currentIOR;
+			destIOR = currentHitInfo.material.ior;
+		}
+		else {
+			sourceIOR = currentHitInfo.material.ior;
+			destIOR = 1.0; // assumes exiting an object implies entering air
+		}
+		float fresnelReflection = fresnel(-currentRay.direction, currentHitInfo.normal, sourceIOR, destIOR);
+		reflectionWeight *= fresnelReflection;
+      
+		// REFLECTED RAY
+		Ray nextRay;
+		nextRay.origin = currentHitInfo.position;
+		nextRay.direction = normalize(currentRay.direction - 2.0 * dot(currentRay.direction, currentHitInfo.normal) * currentHitInfo.normal);
+
+		currentRay = nextRay;
+      
+		currentHitInfo = intersectScene(scene, currentRay, 0.001, 10000.0);      
             
-      result += reflectionWeight * shade(scene, currentRay, currentHitInfo);
-    }
+		result += reflectionWeight * shade(scene, currentRay, currentHitInfo);
+	}
   
   	// Compute the refraction
   	currentRay = initialRay;  
@@ -309,47 +326,43 @@ vec3 colorForFragment(const Scene scene, const vec2 fragCoord) {
   	const int maxRefractionStepCount = 2;
   	for(int i = 0; i < maxRefractionStepCount; i++) {
       
-	  if (!currentHitInfo.hit) break;
-	  refractionWeight *= currentHitInfo.material.refraction;
+		if (!currentHitInfo.hit) break;
+		refractionWeight *= currentHitInfo.material.refraction;
 	  
-	  // FRESNEL REFRACTION
-	  if (currentHitInfo.enteringPrimitive) {
-		  sourceIOR = currentIOR;
-		  destIOR = currentHitInfo.material.ior;
-	  }
-	  else {
-		  sourceIOR = currentHitInfo.material.ior;
-		  destIOR = 1.0; // assumes exiting an object implies entering air
-	  }
-	  float fresnelReflection = fresnel(-currentRay.direction, currentHitInfo.normal, sourceIOR, destIOR);
-	  refractionWeight *= 1.0 - fresnelReflection;    
+		// FRESNEL REFRACTION
+		if (currentHitInfo.enteringPrimitive) {
+			sourceIOR = currentIOR;
+			destIOR = currentHitInfo.material.ior;
+		}
+		else {
+			sourceIOR = currentHitInfo.material.ior;
+			destIOR = 1.0; // assumes exiting an object implies entering air
+		}
+		float fresnelReflection = fresnel(-currentRay.direction, currentHitInfo.normal, sourceIOR, destIOR);
+		refractionWeight *= 1.0 - fresnelReflection;    
 
-	  // REFRACTED RAY
-      Ray nextRay;
+		// REFRACTED RAY
+		Ray nextRay;
 
-	  float cosAlpha = dot(-currentRay.direction, currentHitInfo.normal) / (length(currentRay.direction) * length(currentHitInfo.normal)); // division not necessary as normalized?
-	  float n12 = sourceIOR / destIOR;
-	  float k = 1.0 + pow(n12, 2.0) * (pow(cosAlpha, 2.0) - 1.0);
-	  if (k < 0.0)
-	    break; // total internal reflection
+		float cosAlpha = dot(-currentRay.direction, currentHitInfo.normal) / (length(currentRay.direction) * length(currentHitInfo.normal)); // division not necessary as normalized?
+		float n12 = sourceIOR / destIOR;
+		float k = 1.0 + pow(n12, 2.0) * (pow(cosAlpha, 2.0) - 1.0);
+		if (k < 0.0)
+			break; // total internal reflection
 
-	  nextRay.origin = currentHitInfo.position;
-	  nextRay.direction = normalize(n12 * currentRay.direction + currentHitInfo.normal * (n12 * cosAlpha - sqrt(k)));
+		nextRay.origin = currentHitInfo.position;
+		nextRay.direction = normalize(n12 * currentRay.direction + currentHitInfo.normal * (n12 * cosAlpha - sqrt(k)));
 	
-	  currentIOR = destIOR;
-	  currentRay = nextRay;
+		currentIOR = destIOR;
+		currentRay = nextRay;
 
-      currentHitInfo = intersectScene(scene, currentRay, 0.001, 10000.0);
+		currentHitInfo = intersectScene(scene, currentRay, 0.001, 10000.0);
             
-      result += refractionWeight * shade(scene, currentRay, currentHitInfo);
+		result += refractionWeight * shade(scene, currentRay, currentHitInfo);
       
-      if(!currentHitInfo.hit) break;
+		if(!currentHitInfo.hit) break;
     }
   return result;
-}
-
-Material getPaperMaterial() {
-    return Material(vec3(0.7, 0.7, 0.7), vec3(0, 0, 0), 5.0, 0.0, 0.0, 0.0);
 }
 
 vec3 tonemap(const vec3 radiance) {
