@@ -3,6 +3,9 @@
 #define MAX_SPHERES 10
 #define MAX_LIGHTS 10
 
+// SETTINGS THAT CAN AFFECT PERFORMANCE
+// resolution, numShadeTests, reflection/refraction nums
+
 struct PointLight {
 	vec3 position;
 	vec3 color;
@@ -191,31 +194,47 @@ HitInfo intersectScene(const Scene scene, const Ray ray, const float tMin, const
 }
 
 vec3 shadeFromLight(const Scene scene, const Ray ray, const HitInfo hit_info, const int lightIndex) { 
-  vec3 hitToLight = scene.lights[lightIndex].position - hit_info.position;
+	vec3 hitToLight = scene.lights[lightIndex].position - hit_info.position;
   
-  vec3 lightDirection = normalize(hitToLight);
-  vec3 viewDirection = normalize(hit_info.position - ray.origin);
-  vec3 reflectedDirection = reflect(viewDirection, hit_info.normal);
-  float diffuse_term = max(0.0, dot(lightDirection, hit_info.normal));
-  float specular_term  = pow(max(0.0, dot(lightDirection, reflectedDirection)), hit_info.material.glossiness);
+	vec3 lightDirection = normalize(hitToLight);
+	vec3 viewDirection = normalize(hit_info.position - ray.origin);
+	vec3 reflectedDirection = reflect(viewDirection, hit_info.normal);
+	float diffuse_term = max(0.0, dot(lightDirection, hit_info.normal));
+	float specular_term  = pow(max(0.0, dot(lightDirection, reflectedDirection)), hit_info.material.glossiness);
 
-  // VISIBILITY TEST
-  float visibility = 1.0;
-  Ray hitToLightRay = Ray(hit_info.position, lightDirection);  // uses normalised hitToLight (otherwise tMax is interpreted incorrectly)
-  float tMin = 0.001; // accounts for floating point error
-  float tMax = length(hitToLight);
-  HitInfo shadeHitInfo = intersectScene(scene, hitToLightRay, tMin, tMax, lightIndex); // intersect scene ignoring current light sphere intersection
-  if (shadeHitInfo.hit)
-	visibility = 0.0;
-  return 	visibility * 
+	// VISIBILITY TEST
+	vec3 nonParallel = abs(lightDirection.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+	vec3 tangent = normalize(cross(lightDirection, nonParallel));
+	vec3 bitangent = normalize(cross(lightDirection, tangent));
+
+	// test n points on the light and count the visibility 
+	int count = 0;
+	int numShadeTests = 16;
+
+	float r;
+	float theta;
+	const float GOLDEN_ANGLE = 2.39996322973;
+	
+	for (int i = 0; i < numShadeTests; i++)
+	{
+		r = sqrt((float(i) + 0.5) / float(numShadeTests));
+		theta = i * GOLDEN_ANGLE;
+		vec3 testPosition = scene.lights[lightIndex].position + scene.lights[lightIndex].radius * r * (cos(theta) * tangent + sin(theta) * bitangent);
+		vec3 hitToTest = testPosition - hit_info.position;
+		Ray hitToTestRay = Ray(hit_info.position + hit_info.normal * 0.001, normalize(hitToTest));  // uses normalised hitToTest (otherwise tMax is interpreted incorrectly)
+		HitInfo shadeHitInfo = intersectScene(scene, hitToTestRay, 0.001, length(hitToTest), lightIndex); // intersect scene ignoring current light sphere intersection
+		if (shadeHitInfo.hit) count += 1;
+	}
+	float visibility = 1 - float(count) / float(numShadeTests);
+	return 	visibility * 
     		scene.lights[lightIndex].color * (
     		specular_term * hit_info.material.specular +
       		diffuse_term * hit_info.material.diffuse);
 }
 
 vec3 background(const Ray ray) {
-  // pure black sky
-  return vec3(0.0);
+	// pure black sky
+	return vec3(0.0);
 }
 
 vec3 shade(const Scene scene, const Ray ray, inout HitInfo hitInfo) {
